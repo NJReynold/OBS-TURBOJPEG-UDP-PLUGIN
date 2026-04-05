@@ -1,0 +1,198 @@
+#include "obs_frame_capture.hpp"
+
+#include <Windows.h>
+
+#include <cstring>
+
+bool ObsFrameCapture::Start(std::string &error)
+{
+	Stop();
+
+	if (!obs_get_video_info(&video_info_)) {
+		error = "OBS video output info is not available";
+		return false;
+	}
+
+	struct video_scale_info conversion = {};
+	conversion.format = VIDEO_FORMAT_I420;
+	conversion.width = video_info_.output_width;
+	conversion.height = video_info_.output_height;
+	conversion.colorspace = video_info_.colorspace;
+	conversion.range = video_info_.range;
+
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		frame_buffer_size_ =
+			static_cast<size_t>(video_info_.output_width) * video_info_.output_height * 3 / 2;
+		scratch_frame_ = {};
+		scratch_frame_.i420.resize(frame_buffer_size_);
+		free_frames_.clear();
+		ready_frames_.clear();
+		for (size_t i = 0; i < 3; ++i) {
+			StreamFrame frame = {};
+			frame.i420.resize(frame_buffer_size_);
+			free_frames_.push_back(std::move(frame));
+		}
+		captured_frames_window_.store(0);
+		capture_fps_ = 0.0;
+		capture_fps_window_start_ = std::chrono::steady_clock::now();
+		logged_plane_info_ = false;
+		callback_faulted_ = false;
+		callback_fault_text_.clear();
+		running_ = true;
+	}
+
+	obs_add_raw_video_callback(&conversion, RawVideoCallback, this);
+	video_connected_ = true;
+	return true;
+}
+
+void ObsFrameCapture::Stop()
+{
+	if (video_connected_) {
+		obs_remove_raw_video_callback(RawVideoCallback, this);
+		video_connected_ = false;
+	}
+
+	std::lock_guard<std::mutex> lock(mutex_);
+	running_ = false;
+	ready_frames_.clear();
+}
+
+bool ObsFrameCapture::AcquireLatestFrame(StreamFrame &frame)
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	if (ready_frames_.empty())
+		return false;
+
+	std::swap(frame, ready_frames_.back());
+	ready_frames_.pop_back();
+	return true;
+}
+
+void ObsFrameCapture::RecycleFrame(StreamFrame &frame)
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	if (!frame.i420.empty())
+		free_frames_.push_back(std::move(frame));
+}
+
+double ObsFrameCapture::GetCaptureFps() const
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	return capture_fps_;
+}
+
+bool ObsFrameCapture::HasCallbackFault() const
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	return callback_faulted_;
+}
+
+std::string ObsFrameCapture::GetCallbackFaultText() const
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	return callback_fault_text_;
+}
+
+void ObsFrameCapture::RawVideoCallback(void *param, struct video_data *frame)
+{
+	static_cast<ObsFrameCapture *>(param)->HandleRawVideoFrame(frame);
+}
+
+void ObsFrameCapture::HandleRawVideoFrame(struct video_data *frame)
+{
+	if (!frame)
+		return;
+
+	std::lock_guard<std::mutex> lock(mutex_);
+	if (!running_ || callback_faulted_)
+		return;
+
+	const uint32_t width = video_info_.output_width;
+	const uint32_t height = video_info_.output_height;
+	const size_t y_plane_size = static_cast<size_t>(width) * height;
+	const size_t uv_plane_size = y_plane_size / 4;
+	const size_t required_size = y_plane_size + uv_plane_size + uv_plane_size;
+
+	if (scratch_frame_.i420.size() < required_size) {
+		DisableCaptureFromCallback("I420 scratch buffer is smaller than frame size");
+		return;
+	}
+
+	scratch_frame_.width = width;
+	scratch_frame_.height = height;
+
+	uint8_t *dst_y = scratch_frame_.i420.data();
+	uint8_t *dst_u = dst_y + y_plane_size;
+	uint8_t *dst_v = dst_u + uv_plane_size;
+
+	const uint8_t *src_y = frame->data[0];
+	const uint8_t *src_u = frame->data[1];
+	const uint8_t *src_v = frame->data[2];
+	const size_t src_y_stride = frame->linesize[0];
+	const size_t src_u_stride = frame->linesize[1];
+	const size_t src_v_stride = frame->linesize[2];
+
+	if (!logged_plane_info_) {
+		blog(LOG_INFO,
+		     "organized sender I420 callback frame: %ux%u linesize=[%zu,%zu,%zu] data=[%p,%p,%p]",
+		     width, height, src_y_stride, src_u_stride, src_v_stride, src_y, src_u, src_v);
+		logged_plane_info_ = true;
+	}
+
+	if (!src_y || !src_u || !src_v) {
+		DisableCaptureFromCallback("I420 callback returned null plane pointer");
+		return;
+	}
+	if (src_y_stride < width || src_u_stride < (width / 2) || src_v_stride < (width / 2)) {
+		DisableCaptureFromCallback("I420 callback returned undersized plane stride");
+		return;
+	}
+
+	for (uint32_t y = 0; y < height; ++y)
+		memcpy(dst_y + static_cast<size_t>(y) * width, src_y + src_y_stride * y, width);
+	for (uint32_t y = 0; y < height / 2; ++y) {
+		memcpy(dst_u + static_cast<size_t>(y) * (width / 2), src_u + src_u_stride * y,
+		       width / 2);
+		memcpy(dst_v + static_cast<size_t>(y) * (width / 2), src_v + src_v_stride * y,
+		       width / 2);
+	}
+
+	captured_frames_window_.fetch_add(1);
+	const auto now = std::chrono::steady_clock::now();
+	const auto elapsed_ms =
+		std::chrono::duration_cast<std::chrono::milliseconds>(now - capture_fps_window_start_)
+			.count();
+	if (elapsed_ms >= 1000) {
+		capture_fps_ = (captured_frames_window_.load() * 1000.0) / (double)elapsed_ms;
+		captured_frames_window_.store(0);
+		capture_fps_window_start_ = now;
+	}
+
+	if (free_frames_.empty() && !ready_frames_.empty()) {
+		free_frames_.push_back(std::move(ready_frames_.front()));
+		ready_frames_.pop_front();
+	}
+	if (free_frames_.empty())
+		return;
+
+	StreamFrame queued_frame = std::move(free_frames_.front());
+	free_frames_.pop_front();
+	std::swap(queued_frame, scratch_frame_);
+
+	if (ready_frames_.size() >= max_ready_frames_) {
+		free_frames_.push_back(std::move(ready_frames_.front()));
+		ready_frames_.pop_front();
+	}
+
+	ready_frames_.push_back(std::move(queued_frame));
+}
+
+void ObsFrameCapture::DisableCaptureFromCallback(const char *reason)
+{
+	running_ = false;
+	callback_faulted_ = true;
+	callback_fault_text_ = reason;
+	blog(LOG_ERROR, "organized sender capture stopped: %s", reason);
+}
