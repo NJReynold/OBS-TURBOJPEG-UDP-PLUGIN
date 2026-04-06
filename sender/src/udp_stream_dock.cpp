@@ -2,6 +2,10 @@
 
 #include "udp_stream_sender.hpp"
 
+extern "C" {
+#include <obs-data.h>
+}
+
 #include <QCheckBox>
 #include <QFormLayout>
 #include <QLabel>

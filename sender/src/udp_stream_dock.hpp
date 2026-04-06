@@ -1,10 +1,9 @@
 #pragma once
 
-extern "C" {
-#include <obs-data.h>
-}
-
 #include <QWidget>
+
+struct obs_data;
+using obs_data_t = obs_data;
 
 class QLabel;
 class QCheckBox;

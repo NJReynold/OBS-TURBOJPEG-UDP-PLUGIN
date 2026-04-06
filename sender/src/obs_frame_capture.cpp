@@ -2,28 +2,38 @@
 
 #include <Windows.h>
 
+extern "C" {
+#include <obs-module.h>
+}
+
 #include <cstring>
 
 bool ObsFrameCapture::Start(std::string &error)
 {
 	Stop();
 
-	if (!obs_get_video_info(&video_info_)) {
+	struct obs_video_info video_info = {};
+	if (!obs_get_video_info(&video_info)) {
 		error = "OBS video output info is not available";
 		return false;
 	}
 
 	struct video_scale_info conversion = {};
 	conversion.format = VIDEO_FORMAT_I420;
-	conversion.width = video_info_.output_width;
-	conversion.height = video_info_.output_height;
-	conversion.colorspace = video_info_.colorspace;
-	conversion.range = video_info_.range;
+	conversion.width = video_info.output_width;
+	conversion.height = video_info.output_height;
+	conversion.colorspace = video_info.colorspace;
+	conversion.range = video_info.range;
 
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
-		frame_buffer_size_ =
-			static_cast<size_t>(video_info_.output_width) * video_info_.output_height * 3 / 2;
+		output_width_ = video_info.output_width;
+		output_height_ = video_info.output_height;
+		fps_num_ = video_info.fps_num;
+		fps_den_ = video_info.fps_den ? video_info.fps_den : 1;
+		colorspace_ = static_cast<int>(video_info.colorspace);
+		range_ = static_cast<int>(video_info.range);
+		frame_buffer_size_ = static_cast<size_t>(output_width_) * output_height_ * 3 / 2;
 		scratch_frame_ = {};
 		scratch_frame_.i420.resize(frame_buffer_size_);
 		free_frames_.clear();
@@ -109,8 +119,8 @@ void ObsFrameCapture::HandleRawVideoFrame(struct video_data *frame)
 	if (!running_ || callback_faulted_)
 		return;
 
-	const uint32_t width = video_info_.output_width;
-	const uint32_t height = video_info_.output_height;
+	const uint32_t width = output_width_;
+	const uint32_t height = output_height_;
 	const size_t y_plane_size = static_cast<size_t>(width) * height;
 	const size_t uv_plane_size = y_plane_size / 4;
 	const size_t required_size = y_plane_size + uv_plane_size + uv_plane_size;

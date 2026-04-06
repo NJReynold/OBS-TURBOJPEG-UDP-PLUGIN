@@ -9,13 +9,11 @@
 #include <mutex>
 #include <string>
 
-extern "C" {
-#include <obs-module.h>
-}
-
 // OBS-facing code lives here.
 // This file subscribes to the raw video callback, copies I420 planes, and
 // exposes a latest-frame queue to the sender worker.
+
+struct video_data;
 
 class ObsFrameCapture {
 public:
@@ -39,9 +37,14 @@ private:
 	std::deque<StreamFrame> free_frames_;
 	std::deque<StreamFrame> ready_frames_;
 	StreamFrame scratch_frame_;
-	struct obs_video_info video_info_ = {};
 	size_t frame_buffer_size_ = 0;
 	size_t max_ready_frames_ = 1;
+	uint32_t output_width_ = 0;
+	uint32_t output_height_ = 0;
+	uint32_t fps_num_ = 0;
+	uint32_t fps_den_ = 1;
+	int colorspace_ = 0;
+	int range_ = 0;
 	bool running_ = false;
 	bool video_connected_ = false;
 	bool logged_plane_info_ = false;
