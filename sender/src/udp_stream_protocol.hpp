@@ -10,7 +10,7 @@
 static constexpr uint32_t UDPJPEG_MAGIC = 0x314A5055; /* "UJP1" */
 static constexpr uint16_t UDPJPEG_VERSION = 4;
 static constexpr size_t UDPJPEG_MAX_PAYLOAD = 1300;
-static constexpr int UDPJPEG_QUALITY = 95;
+static constexpr int UDPJPEG_QUALITY = 90;
 static constexpr uint8_t UDPJPEG_PACKET_TYPE_META = 1;
 static constexpr uint8_t UDPJPEG_PACKET_TYPE_DATA = 2;
 static constexpr uint16_t UDPJPEG_MAX_SLICES = 2;

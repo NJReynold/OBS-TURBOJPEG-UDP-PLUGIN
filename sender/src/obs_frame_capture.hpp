@@ -21,6 +21,7 @@ public:
 	void Stop();
 
 	bool AcquireLatestFrame(StreamFrame &frame);
+	bool WaitAndAcquireFrame(StreamFrame &frame, unsigned timeout_ms);
 	void RecycleFrame(StreamFrame &frame);
 
 	double GetCaptureFps() const;
@@ -34,6 +35,7 @@ private:
 
 	std::atomic<uint32_t> captured_frames_window_{0};
 	mutable std::mutex mutex_;
+	std::condition_variable frame_ready_cv_;
 	std::deque<StreamFrame> free_frames_;
 	std::deque<StreamFrame> ready_frames_;
 	StreamFrame scratch_frame_;

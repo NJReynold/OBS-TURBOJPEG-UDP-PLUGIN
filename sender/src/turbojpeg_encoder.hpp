@@ -24,4 +24,6 @@ public:
 
 private:
 	void *compressor_ = nullptr;
+	unsigned char *reuse_buf_ = nullptr;
+	unsigned long reuse_buf_size_ = 0;
 };

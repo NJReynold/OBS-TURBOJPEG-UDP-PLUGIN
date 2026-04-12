@@ -4,9 +4,27 @@
 
 #include <WinSock2.h>
 
-#include <iomanip>
+#include <avrt.h>
+#include <cstdio>
 #include <mutex>
-#include <sstream>
+
+#pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "avrt.lib")
+
+static void BoostCurrentThread()
+{
+	DWORD task_index = 0;
+	HANDLE task = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_index);
+	if (task)
+		AvSetMmThreadPriority(task, AVRT_PRIORITY_CRITICAL);
+
+	THREAD_POWER_THROTTLING_STATE state = {};
+	state.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+	state.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+	state.StateMask = 0;
+	SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling,
+			     &state, sizeof(state));
+}
 
 UdpStreamSender::UdpStreamSender() {}
 
@@ -56,12 +74,22 @@ bool UdpStreamSender::Start(const std::string &ip, uint16_t port, bool turbo_mod
 		status_text_ = "Streaming to " + endpoint_;
 	}
 
+	timeBeginPeriod(1);
+
+	PROCESS_POWER_THROTTLING_STATE throttle = {};
+	throttle.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+	throttle.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+	throttle.StateMask = 0;
+	SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling,
+			      &throttle, sizeof(throttle));
+
 	running_.store(true);
 	workers_.emplace_back(&UdpStreamSender::WorkerMain, this);
 	if (turbo_mode_) {
 		for (size_t i = 0; i < kTurboSliceCount; ++i)
 			workers_.emplace_back(&UdpStreamSender::SliceWorkerMain, this, i);
 	}
+
 	return true;
 }
 
@@ -69,7 +97,6 @@ void UdpStreamSender::Stop()
 {
 	running_.store(false);
 	capture_.Stop();
-	packet_sender_.Close();
 
 	if (!workers_.empty()) {
 		{
@@ -90,6 +117,8 @@ void UdpStreamSender::Stop()
 		workers_.clear();
 	}
 
+	packet_sender_.Close();
+	timeEndPeriod(1);
 	full_frame_encoder_.Shutdown();
 
 	std::lock_guard<std::mutex> lock(state_mutex_);
@@ -109,12 +138,15 @@ std::string UdpStreamSender::GetStatusText() const
 
 void UdpStreamSender::WorkerMain()
 {
+	BoostCurrentThread();
+
+	std::vector<EncodedSlice> slices;
+	std::string error;
+
 	while (running_.load()) {
 		StreamFrame frame = {};
-		if (!capture_.AcquireLatestFrame(frame)) {
-			Sleep(1);
+		if (!capture_.WaitAndAcquireFrame(frame, 100))
 			continue;
-		}
 
 		if (capture_.HasCallbackFault()) {
 			std::lock_guard<std::mutex> lock(state_mutex_);
@@ -125,12 +157,9 @@ void UdpStreamSender::WorkerMain()
 		}
 
 		const uint32_t frame_id = frame_id_.fetch_add(1) + 1;
-		std::vector<EncodedSlice> slices;
-		std::string error;
+		error.clear();
 
 		if (turbo_mode_) {
-			// Turbo-only section:
-			// Encode the newest frame as two horizontal slices in parallel.
 			{
 				std::lock_guard<std::mutex> lock(slice_mutex_);
 				std::swap(slice_frame_, frame);
@@ -165,16 +194,13 @@ void UdpStreamSender::WorkerMain()
 				std::swap(frame, slice_frame_);
 			}
 		} else {
-			// Normal mode section:
-			// Encode the full frame as one JPEG.
-			EncodedSlice slice = {};
-			if (!full_frame_encoder_.EncodeFullFrame(frame, slice, error)) {
+			slices.resize(1);
+			if (!full_frame_encoder_.EncodeFullFrame(frame, slices[0], error)) {
 				std::lock_guard<std::mutex> lock(state_mutex_);
 				status_text_ = error;
 				capture_.RecycleFrame(frame);
 				continue;
 			}
-			slices.push_back(std::move(slice));
 		}
 
 		if (!error.empty()) {
@@ -184,14 +210,11 @@ void UdpStreamSender::WorkerMain()
 			continue;
 		}
 
-		if (!packet_sender_.SendFrame(frame_id, frame, slices, error)) {
-			std::lock_guard<std::mutex> lock(state_mutex_);
-			status_text_ = error;
-			capture_.RecycleFrame(frame);
-			continue;
-		}
-
 		encoded_frames_window_.fetch_add(1);
+
+		// Overlapped WSASend — returns immediately, doesn't block encoding.
+		packet_sender_.SendFrame(frame_id, frame, slices, error);
+
 		{
 			std::lock_guard<std::mutex> lock(state_mutex_);
 			UpdateStatusTextLocked();
@@ -202,6 +225,8 @@ void UdpStreamSender::WorkerMain()
 
 void UdpStreamSender::SliceWorkerMain(size_t slice_index)
 {
+	BoostCurrentThread();
+
 	std::string error;
 	if (!slice_workers_state_[slice_index].encoder.Init(error))
 		return;
@@ -251,17 +276,17 @@ void UdpStreamSender::UpdateStatusTextLocked()
 	const auto now = std::chrono::steady_clock::now();
 	const auto elapsed_ms =
 		std::chrono::duration_cast<std::chrono::milliseconds>(now - fps_window_start_).count();
-	if (elapsed_ms >= 1000) {
-		encode_fps_ = (encoded_frames_window_.load() * 1000.0) / (double)elapsed_ms;
-		encoded_frames_window_.store(0);
-		fps_window_start_ = now;
-	}
+	if (elapsed_ms < 1000)
+		return;
 
-	std::ostringstream status;
-	status << "Capture " << std::fixed << std::setprecision(1) << capture_.GetCaptureFps()
-	       << " fps | Encode " << std::fixed << std::setprecision(1) << encode_fps_
-	       << " fps";
-	status_text_ = status.str();
+	encode_fps_ = (encoded_frames_window_.load() * 1000.0) / (double)elapsed_ms;
+	encoded_frames_window_.store(0);
+	fps_window_start_ = now;
+
+	char buf[128];
+	snprintf(buf, sizeof(buf), "Capture %.1f fps | Encode %.1f fps",
+		 capture_.GetCaptureFps(), encode_fps_);
+	status_text_ = buf;
 }
 
 bool UdpStreamSender::EnsureWinsock(std::string &error)

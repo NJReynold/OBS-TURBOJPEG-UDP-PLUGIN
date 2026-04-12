@@ -20,9 +20,6 @@ public:
 		       const std::vector<EncodedSlice> &slices, std::string &error);
 
 private:
-	bool SendSliceData(uint32_t frame_id, uint16_t slice_index,
-			   const std::vector<uint8_t> &jpeg, std::string &error);
-
 	SOCKET socket_ = INVALID_SOCKET;
 	std::vector<uint8_t> packet_buffer_;
 };

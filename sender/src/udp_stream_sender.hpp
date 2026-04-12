@@ -19,7 +19,7 @@
 // Responsibilities:
 // - get latest frames from OBS capture
 // - encode with TurboJPEG
-// - send UDP packets
+// - send UDP packets (overlapped, non-blocking)
 //
 // Turbo-only section:
 // - split the latest frame into two slices
@@ -66,6 +66,7 @@ private:
 	std::string status_text_ = "Idle";
 	std::string endpoint_;
 
+	// Encode slice workers (turbo mode).
 	std::mutex slice_mutex_;
 	std::condition_variable slice_ready_;
 	std::condition_variable slice_done_;

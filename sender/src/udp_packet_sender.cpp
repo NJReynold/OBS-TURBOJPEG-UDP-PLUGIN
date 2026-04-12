@@ -32,11 +32,11 @@ bool UdpPacketSender::Open(const std::string &ip, uint16_t port, std::string &er
 		return false;
 	}
 
-	int send_buffer = 4 * 1024 * 1024;
+	int send_buffer = 2 * 1024 * 1024;
 	setsockopt(socket_, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char *>(&send_buffer),
 		   sizeof(send_buffer));
 
-	packet_buffer_.resize(sizeof(UdpJpegMetaPacketHeader) + UDPJPEG_MAX_PAYLOAD);
+	packet_buffer_.resize(sizeof(UdpJpegDataPacketHeader) + UDPJPEG_MAX_PAYLOAD);
 	return true;
 }
 
@@ -70,51 +70,43 @@ bool UdpPacketSender::SendFrame(uint32_t frame_id, const StreamFrame &frame,
 	for (size_t i = 0; i < slices.size() && i < UDPJPEG_MAX_SLICES; ++i) {
 		meta.slice_y[i] = slices[i].slice_y;
 		meta.slice_height[i] = slices[i].slice_height;
-		meta.slice_jpeg_size[i] = static_cast<uint32_t>(slices[i].jpeg.size());
+		meta.slice_jpeg_size[i] = static_cast<uint32_t>(slices[i].jpeg_size);
 		meta.slice_packet_count[i] = static_cast<uint16_t>(
-			(slices[i].jpeg.size() + UDPJPEG_MAX_PAYLOAD - 1) / UDPJPEG_MAX_PAYLOAD);
+			(slices[i].jpeg_size + UDPJPEG_MAX_PAYLOAD - 1) / UDPJPEG_MAX_PAYLOAD);
 	}
 
-	if (send(socket_, reinterpret_cast<const char *>(&meta), sizeof(meta), 0) == SOCKET_ERROR) {
-		error = "Failed to send frame metadata";
+	if (send(socket_, reinterpret_cast<const char *>(&meta), sizeof(meta), 0) == SOCKET_ERROR)
 		return false;
-	}
 
-	for (uint16_t i = 0; i < meta.slice_count; ++i) {
-		if (!SendSliceData(frame_id, i, slices[i].jpeg, error))
-			return false;
-	}
+	for (uint16_t si = 0; si < meta.slice_count; ++si) {
+		const uint8_t *jpeg_data = slices[si].jpeg_data;
+		const size_t jpeg_size = slices[si].jpeg_size;
+		const uint16_t pkt_count = static_cast<uint16_t>(
+			(jpeg_size + UDPJPEG_MAX_PAYLOAD - 1) / UDPJPEG_MAX_PAYLOAD);
 
-	return true;
-}
+		for (uint16_t pi = 0; pi < pkt_count; ++pi) {
+			const size_t offset = static_cast<size_t>(pi) * UDPJPEG_MAX_PAYLOAD;
+			const size_t payload_size =
+				(std::min)(jpeg_size - offset,
+					   static_cast<size_t>(UDPJPEG_MAX_PAYLOAD));
 
-bool UdpPacketSender::SendSliceData(uint32_t frame_id, uint16_t slice_index,
-				    const std::vector<uint8_t> &jpeg, std::string &error)
-{
-	const uint16_t packet_count = static_cast<uint16_t>(
-		(jpeg.size() + UDPJPEG_MAX_PAYLOAD - 1) / UDPJPEG_MAX_PAYLOAD);
+			UdpJpegDataPacketHeader header = {};
+			header.magic = UDPJPEG_MAGIC;
+			header.version = UDPJPEG_VERSION;
+			header.header_size = sizeof(UdpJpegDataPacketHeader);
+			header.packet_type = UDPJPEG_PACKET_TYPE_DATA;
+			header.slice_index = static_cast<uint8_t>(si);
+			header.frame_id = frame_id;
+			header.packet_index = pi;
 
-	for (uint16_t packet_index = 0; packet_index < packet_count; ++packet_index) {
-		const size_t offset = static_cast<size_t>(packet_index) * UDPJPEG_MAX_PAYLOAD;
-		const size_t payload_size =
-			(std::min)(jpeg.size() - offset, static_cast<size_t>(UDPJPEG_MAX_PAYLOAD));
+			memcpy(packet_buffer_.data(), &header, sizeof(header));
+			memcpy(packet_buffer_.data() + sizeof(header), jpeg_data + offset,
+			       payload_size);
 
-		UdpJpegDataPacketHeader header = {};
-		header.magic = UDPJPEG_MAGIC;
-		header.version = UDPJPEG_VERSION;
-		header.header_size = sizeof(UdpJpegDataPacketHeader);
-		header.packet_type = UDPJPEG_PACKET_TYPE_DATA;
-		header.slice_index = static_cast<uint8_t>(slice_index);
-		header.frame_id = frame_id;
-		header.packet_index = packet_index;
-
-		memcpy(packet_buffer_.data(), &header, sizeof(header));
-		memcpy(packet_buffer_.data() + sizeof(header), jpeg.data() + offset, payload_size);
-
-		if (send(socket_, reinterpret_cast<const char *>(packet_buffer_.data()),
-			 static_cast<int>(sizeof(header) + payload_size), 0) == SOCKET_ERROR) {
-			error = "Failed to send slice data";
-			return false;
+			if (send(socket_, reinterpret_cast<const char *>(packet_buffer_.data()),
+				 static_cast<int>(sizeof(header) + payload_size),
+				 0) == SOCKET_ERROR)
+				return false;
 		}
 	}
 

@@ -44,6 +44,11 @@ bool TurboJpegEncoder::Init(std::string &error)
 
 void TurboJpegEncoder::Shutdown()
 {
+	if (reuse_buf_) {
+		tjFree(reuse_buf_);
+		reuse_buf_ = nullptr;
+		reuse_buf_size_ = 0;
+	}
 	if (compressor_) {
 		tjDestroy(static_cast<tjhandle>(compressor_));
 		compressor_ = nullptr;
@@ -56,8 +61,15 @@ bool TurboJpegEncoder::EncodeFullFrame(const StreamFrame &frame, EncodedSlice &s
 	if (!compressor_ && !Init(error))
 		return false;
 
-	unsigned char *jpeg_buf = nullptr;
-	unsigned long jpeg_size = 0;
+	const unsigned long max_size = tjBufSize(frame.width, frame.height, TJSAMP_420);
+	if (reuse_buf_size_ < max_size) {
+		if (reuse_buf_)
+			tjFree(reuse_buf_);
+		reuse_buf_ = static_cast<unsigned char *>(tjAlloc(static_cast<int>(max_size)));
+		reuse_buf_size_ = max_size;
+	}
+
+	unsigned long jpeg_size = reuse_buf_size_;
 	const unsigned char *planes[3] = {
 		frame.i420.data(),
 		frame.i420.data() + (static_cast<size_t>(frame.width) * frame.height),
@@ -73,7 +85,7 @@ bool TurboJpegEncoder::EncodeFullFrame(const StreamFrame &frame, EncodedSlice &s
 	const int result = tjCompressFromYUVPlanes(static_cast<tjhandle>(compressor_), planes,
 						   static_cast<int>(frame.width), strides,
 						   static_cast<int>(frame.height), TJSAMP_420,
-						   &jpeg_buf, &jpeg_size, UDPJPEG_QUALITY,
+						   &reuse_buf_, &jpeg_size, UDPJPEG_QUALITY,
 						   TJFLAG_FASTDCT);
 	if (result != 0) {
 		error = std::string("TurboJPEG encode failed: ") + tjGetErrorStr();
@@ -82,8 +94,8 @@ bool TurboJpegEncoder::EncodeFullFrame(const StreamFrame &frame, EncodedSlice &s
 
 	slice.slice_y = 0;
 	slice.slice_height = static_cast<uint16_t>(frame.height);
-	slice.jpeg.assign(jpeg_buf, jpeg_buf + jpeg_size);
-	tjFree(jpeg_buf);
+	slice.jpeg_data = reuse_buf_;
+	slice.jpeg_size = jpeg_size;
 	return true;
 }
 
@@ -113,12 +125,19 @@ bool TurboJpegEncoder::EncodeFrameSlice(const StreamFrame &frame, size_t slice_i
 		static_cast<int>(frame.width / 2),
 	};
 
-	unsigned char *jpeg_buf = nullptr;
-	unsigned long jpeg_size = 0;
+	const unsigned long max_size = tjBufSize(frame.width, slice_height, TJSAMP_420);
+	if (reuse_buf_size_ < max_size) {
+		if (reuse_buf_)
+			tjFree(reuse_buf_);
+		reuse_buf_ = static_cast<unsigned char *>(tjAlloc(static_cast<int>(max_size)));
+		reuse_buf_size_ = max_size;
+	}
+
+	unsigned long jpeg_size = reuse_buf_size_;
 	const int result = tjCompressFromYUVPlanes(static_cast<tjhandle>(compressor_), planes,
 						   static_cast<int>(frame.width), strides,
 						   static_cast<int>(slice_height), TJSAMP_420,
-						   &jpeg_buf, &jpeg_size, UDPJPEG_QUALITY,
+						   &reuse_buf_, &jpeg_size, UDPJPEG_QUALITY,
 						   TJFLAG_FASTDCT);
 	if (result != 0) {
 		error = std::string("TurboJPEG slice encode failed: ") + tjGetErrorStr();
@@ -127,7 +146,7 @@ bool TurboJpegEncoder::EncodeFrameSlice(const StreamFrame &frame, size_t slice_i
 
 	slice.slice_y = slice_y;
 	slice.slice_height = slice_height;
-	slice.jpeg.assign(jpeg_buf, jpeg_buf + jpeg_size);
-	tjFree(jpeg_buf);
+	slice.jpeg_data = reuse_buf_;
+	slice.jpeg_size = jpeg_size;
 	return true;
 }

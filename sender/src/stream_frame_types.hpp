@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <vector>
 
 // Shared frame and slice types used by the organized sender code.
@@ -12,7 +13,8 @@ struct StreamFrame {
 };
 
 struct EncodedSlice {
-	std::vector<uint8_t> jpeg;
+	const uint8_t *jpeg_data = nullptr;
+	size_t jpeg_size = 0;
 	uint16_t slice_y = 0;
 	uint16_t slice_height = 0;
 };

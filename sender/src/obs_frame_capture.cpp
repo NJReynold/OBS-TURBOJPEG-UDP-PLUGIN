@@ -64,14 +64,32 @@ void ObsFrameCapture::Stop()
 		video_connected_ = false;
 	}
 
-	std::lock_guard<std::mutex> lock(mutex_);
-	running_ = false;
-	ready_frames_.clear();
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		running_ = false;
+		ready_frames_.clear();
+	}
+	frame_ready_cv_.notify_all();
 }
 
 bool ObsFrameCapture::AcquireLatestFrame(StreamFrame &frame)
 {
 	std::lock_guard<std::mutex> lock(mutex_);
+	if (ready_frames_.empty())
+		return false;
+
+	std::swap(frame, ready_frames_.back());
+	ready_frames_.pop_back();
+	return true;
+}
+
+bool ObsFrameCapture::WaitAndAcquireFrame(StreamFrame &frame, unsigned timeout_ms)
+{
+	std::unique_lock<std::mutex> lock(mutex_);
+	if (ready_frames_.empty()) {
+		frame_ready_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+					 [this] { return !ready_frames_.empty() || !running_; });
+	}
 	if (ready_frames_.empty())
 		return false;
 
@@ -115,27 +133,27 @@ void ObsFrameCapture::HandleRawVideoFrame(struct video_data *frame)
 	if (!frame)
 		return;
 
-	std::lock_guard<std::mutex> lock(mutex_);
-	if (!running_ || callback_faulted_)
-		return;
+	// Read stable config and validate under lock, but don't hold it
+	// during the expensive memcpy. scratch_frame_ is only touched by
+	// the callback thread (OBS raw video callbacks are sequential).
+	uint32_t width, height;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (!running_ || callback_faulted_)
+			return;
+		width = output_width_;
+		height = output_height_;
+	}
 
-	const uint32_t width = output_width_;
-	const uint32_t height = output_height_;
 	const size_t y_plane_size = static_cast<size_t>(width) * height;
 	const size_t uv_plane_size = y_plane_size / 4;
 	const size_t required_size = y_plane_size + uv_plane_size + uv_plane_size;
 
 	if (scratch_frame_.i420.size() < required_size) {
+		std::lock_guard<std::mutex> lock(mutex_);
 		DisableCaptureFromCallback("I420 scratch buffer is smaller than frame size");
 		return;
 	}
-
-	scratch_frame_.width = width;
-	scratch_frame_.height = height;
-
-	uint8_t *dst_y = scratch_frame_.i420.data();
-	uint8_t *dst_u = dst_y + y_plane_size;
-	uint8_t *dst_v = dst_u + uv_plane_size;
 
 	const uint8_t *src_y = frame->data[0];
 	const uint8_t *src_u = frame->data[1];
@@ -144,6 +162,17 @@ void ObsFrameCapture::HandleRawVideoFrame(struct video_data *frame)
 	const size_t src_u_stride = frame->linesize[1];
 	const size_t src_v_stride = frame->linesize[2];
 
+	if (!src_y || !src_u || !src_v) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		DisableCaptureFromCallback("I420 callback returned null plane pointer");
+		return;
+	}
+	if (src_y_stride < width || src_u_stride < (width / 2) || src_v_stride < (width / 2)) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		DisableCaptureFromCallback("I420 callback returned undersized plane stride");
+		return;
+	}
+
 	if (!logged_plane_info_) {
 		blog(LOG_INFO,
 		     "organized sender I420 callback frame: %ux%u linesize=[%zu,%zu,%zu] data=[%p,%p,%p]",
@@ -151,14 +180,12 @@ void ObsFrameCapture::HandleRawVideoFrame(struct video_data *frame)
 		logged_plane_info_ = true;
 	}
 
-	if (!src_y || !src_u || !src_v) {
-		DisableCaptureFromCallback("I420 callback returned null plane pointer");
-		return;
-	}
-	if (src_y_stride < width || src_u_stride < (width / 2) || src_v_stride < (width / 2)) {
-		DisableCaptureFromCallback("I420 callback returned undersized plane stride");
-		return;
-	}
+	// I420 memcpy — no lock needed, scratch_frame_ is callback-thread-only.
+	scratch_frame_.width = width;
+	scratch_frame_.height = height;
+	uint8_t *dst_y = scratch_frame_.i420.data();
+	uint8_t *dst_u = dst_y + y_plane_size;
+	uint8_t *dst_v = dst_u + uv_plane_size;
 
 	for (uint32_t y = 0; y < height; ++y)
 		memcpy(dst_y + static_cast<size_t>(y) * width, src_y + src_y_stride * y, width);
@@ -169,7 +196,10 @@ void ObsFrameCapture::HandleRawVideoFrame(struct video_data *frame)
 		       width / 2);
 	}
 
+	// Now lock briefly for FPS bookkeeping and queue management only.
 	captured_frames_window_.fetch_add(1);
+	std::lock_guard<std::mutex> lock(mutex_);
+
 	const auto now = std::chrono::steady_clock::now();
 	const auto elapsed_ms =
 		std::chrono::duration_cast<std::chrono::milliseconds>(now - capture_fps_window_start_)
@@ -197,6 +227,7 @@ void ObsFrameCapture::HandleRawVideoFrame(struct video_data *frame)
 	}
 
 	ready_frames_.push_back(std::move(queued_frame));
+	frame_ready_cv_.notify_one();
 }
 
 void ObsFrameCapture::DisableCaptureFromCallback(const char *reason)
