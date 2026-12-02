@@ -4,6 +4,7 @@ This file only handles OBS module registration and dock registration.
 */
 
 #include "udp_stream_dock.hpp"
+#include "h264_udp_output.hpp"
 
 extern "C" {
 #include <obs-frontend-api.h>
@@ -15,7 +16,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE("obs-udpjpeg-stream", "en-US")
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
-	return "Streams OBS raw output over UDP using TurboJPEG.";
+	return "Streams OBS video over UDP using TurboJPEG or H.264.";
 }
 
 namespace {
@@ -37,6 +38,7 @@ void SaveCallback(obs_data_t *save_data, bool saving, void *private_data)
 
 bool obs_module_load(void)
 {
+	RegisterH264UdpOutput();
 	obs_frontend_push_ui_translation(obs_module_get_string);
 	g_dock = new UdpStreamDock();
 	const bool added =

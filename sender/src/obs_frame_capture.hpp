@@ -17,8 +17,9 @@ struct video_data;
 
 class ObsFrameCapture {
 public:
-	bool Start(std::string &error);
+	bool Start(uint32_t output_width, int target_fps, std::string &error);
 	void Stop();
+	void SetTargetFps(int target_fps) { target_fps_.store(target_fps); }
 
 	bool AcquireLatestFrame(StreamFrame &frame);
 	bool WaitAndAcquireFrame(StreamFrame &frame, unsigned timeout_ms);
@@ -34,6 +35,7 @@ private:
 	void DisableCaptureFromCallback(const char *reason);
 
 	std::atomic<uint32_t> captured_frames_window_{0};
+	std::atomic<int> target_fps_{60};
 	mutable std::mutex mutex_;
 	std::condition_variable frame_ready_cv_;
 	std::deque<StreamFrame> free_frames_;
@@ -53,5 +55,6 @@ private:
 	bool callback_faulted_ = false;
 	double capture_fps_ = 0.0;
 	std::chrono::steady_clock::time_point capture_fps_window_start_{};
+	std::chrono::steady_clock::time_point next_capture_allowed_{};
 	std::string callback_fault_text_;
 };

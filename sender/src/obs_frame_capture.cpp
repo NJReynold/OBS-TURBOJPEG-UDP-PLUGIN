@@ -7,8 +7,9 @@ extern "C" {
 }
 
 #include <cstring>
+#include <algorithm>
 
-bool ObsFrameCapture::Start(std::string &error)
+bool ObsFrameCapture::Start(uint32_t requested_width, int target_fps, std::string &error)
 {
 	Stop();
 
@@ -20,17 +21,26 @@ bool ObsFrameCapture::Start(std::string &error)
 
 	struct video_scale_info conversion = {};
 	conversion.format = VIDEO_FORMAT_I420;
-	conversion.width = video_info.output_width;
-	conversion.height = video_info.output_height;
+	uint32_t capture_width = video_info.output_width;
+	uint32_t capture_height = video_info.output_height;
+	if (requested_width > 0 && requested_width < capture_width) {
+		capture_width = std::max(2U, requested_width & ~1U);
+		capture_height = std::max(2U, static_cast<uint32_t>(
+			(video_info.output_height * static_cast<uint64_t>(capture_width) / video_info.output_width) & ~1ULL));
+	}
+	conversion.width = capture_width;
+	conversion.height = capture_height;
 	conversion.colorspace = video_info.colorspace;
 	conversion.range = video_info.range;
 
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
-		output_width_ = video_info.output_width;
-		output_height_ = video_info.output_height;
+		output_width_ = capture_width;
+		output_height_ = capture_height;
 		fps_num_ = video_info.fps_num;
 		fps_den_ = video_info.fps_den ? video_info.fps_den : 1;
+		target_fps_.store(target_fps);
+		next_capture_allowed_ = {};
 		colorspace_ = static_cast<int>(video_info.colorspace);
 		range_ = static_cast<int>(video_info.range);
 		frame_buffer_size_ = static_cast<size_t>(output_width_) * output_height_ * 3 / 2;
@@ -133,16 +143,33 @@ void ObsFrameCapture::HandleRawVideoFrame(struct video_data *frame)
 	if (!frame)
 		return;
 
-	// Read stable config and validate under lock, but don't hold it
-	// during the expensive memcpy. scratch_frame_ is only touched by
-	// the callback thread (OBS raw video callbacks are sequential).
 	uint32_t width, height;
+	int target_fps;
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		if (!running_ || callback_faulted_)
 			return;
 		width = output_width_;
 		height = output_height_;
+		target_fps = target_fps_.load();
+
+		captured_frames_window_.fetch_add(1);
+		const auto now = std::chrono::steady_clock::now();
+		const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+			now - capture_fps_window_start_).count();
+		if (elapsed_ms >= 1000) {
+			capture_fps_ = (captured_frames_window_.load() * 1000.0) / static_cast<double>(elapsed_ms);
+			captured_frames_window_.store(0);
+			capture_fps_window_start_ = now;
+		}
+	}
+
+	const auto now = std::chrono::steady_clock::now();
+	if (target_fps > 0) {
+		if (next_capture_allowed_ != std::chrono::steady_clock::time_point{} && now < next_capture_allowed_)
+			return;
+		next_capture_allowed_ = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+			std::chrono::duration<double>(1.0 / target_fps));
 	}
 
 	const size_t y_plane_size = static_cast<size_t>(width) * height;
@@ -196,19 +223,8 @@ void ObsFrameCapture::HandleRawVideoFrame(struct video_data *frame)
 		       width / 2);
 	}
 
-	// Now lock briefly for FPS bookkeeping and queue management only.
-	captured_frames_window_.fetch_add(1);
+	// Now lock briefly for queue management only.
 	std::lock_guard<std::mutex> lock(mutex_);
-
-	const auto now = std::chrono::steady_clock::now();
-	const auto elapsed_ms =
-		std::chrono::duration_cast<std::chrono::milliseconds>(now - capture_fps_window_start_)
-			.count();
-	if (elapsed_ms >= 1000) {
-		capture_fps_ = (captured_frames_window_.load() * 1000.0) / (double)elapsed_ms;
-		captured_frames_window_.store(0);
-		capture_fps_window_start_ = now;
-	}
 
 	if (free_frames_.empty() && !ready_frames_.empty()) {
 		free_frames_.push_back(std::move(ready_frames_.front()));

@@ -16,11 +16,11 @@ public:
 	void Shutdown();
 
 	// Normal mode: encode the entire frame as one JPEG.
-	bool EncodeFullFrame(const StreamFrame &frame, EncodedSlice &slice, std::string &error);
+	bool EncodeFullFrame(const StreamFrame &frame, int quality, EncodedSlice &slice, std::string &error);
 
 	// Turbo mode: encode one horizontal slice of the frame.
 	bool EncodeFrameSlice(const StreamFrame &frame, size_t slice_index, size_t slice_count,
-			      EncodedSlice &slice, std::string &error);
+			      int quality, EncodedSlice &slice, std::string &error);
 
 private:
 	void *compressor_ = nullptr;

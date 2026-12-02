@@ -4,6 +4,8 @@
 
 #include <turbojpeg.h>
 
+#include <algorithm>
+
 namespace {
 uint16_t GetSliceStart(uint32_t height, size_t slice_index, size_t slice_count)
 {
@@ -55,8 +57,8 @@ void TurboJpegEncoder::Shutdown()
 	}
 }
 
-bool TurboJpegEncoder::EncodeFullFrame(const StreamFrame &frame, EncodedSlice &slice,
-				       std::string &error)
+bool TurboJpegEncoder::EncodeFullFrame(const StreamFrame &frame, int quality,
+				       EncodedSlice &slice, std::string &error)
 {
 	if (!compressor_ && !Init(error))
 		return false;
@@ -85,7 +87,7 @@ bool TurboJpegEncoder::EncodeFullFrame(const StreamFrame &frame, EncodedSlice &s
 	const int result = tjCompressFromYUVPlanes(static_cast<tjhandle>(compressor_), planes,
 						   static_cast<int>(frame.width), strides,
 						   static_cast<int>(frame.height), TJSAMP_420,
-						   &reuse_buf_, &jpeg_size, UDPJPEG_QUALITY,
+						   &reuse_buf_, &jpeg_size, std::clamp(quality, 1, 100),
 						   TJFLAG_FASTDCT);
 	if (result != 0) {
 		error = std::string("TurboJPEG encode failed: ") + tjGetErrorStr();
@@ -100,8 +102,8 @@ bool TurboJpegEncoder::EncodeFullFrame(const StreamFrame &frame, EncodedSlice &s
 }
 
 bool TurboJpegEncoder::EncodeFrameSlice(const StreamFrame &frame, size_t slice_index,
-					size_t slice_count, EncodedSlice &slice,
-					std::string &error)
+					size_t slice_count, int quality,
+					EncodedSlice &slice, std::string &error)
 {
 	if (!compressor_ && !Init(error))
 		return false;
@@ -137,7 +139,7 @@ bool TurboJpegEncoder::EncodeFrameSlice(const StreamFrame &frame, size_t slice_i
 	const int result = tjCompressFromYUVPlanes(static_cast<tjhandle>(compressor_), planes,
 						   static_cast<int>(frame.width), strides,
 						   static_cast<int>(slice_height), TJSAMP_420,
-						   &reuse_buf_, &jpeg_size, UDPJPEG_QUALITY,
+						   &reuse_buf_, &jpeg_size, std::clamp(quality, 1, 100),
 						   TJFLAG_FASTDCT);
 	if (result != 0) {
 		error = std::string("TurboJPEG slice encode failed: ") + tjGetErrorStr();

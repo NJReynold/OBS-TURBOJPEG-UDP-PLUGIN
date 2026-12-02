@@ -19,7 +19,7 @@ In practice, the intended operating point is `1080p240` with JPEG quality in the
 This repo contains two pieces:
 
 - `sender/`
-  An OBS plugin that adds a dock UI for configuring destination IP, port, and Turbo mode, then captures OBS video frames and streams them over UDP as TurboJPEG-compressed slices.
+  An OBS plugin that adds a dock UI for configuring destination IP, port, resolution, frame rate and codec. JPEG mode uses TurboJPEG; H.264 mode uses an installed OBS encoder, including hardware encoders when available.
 - `receiver/`
   A Windows app that listens for those packets, rebuilds the frame, decodes it with TurboJPEG, and displays the live preview in a Direct3D window.
 
@@ -46,6 +46,12 @@ Why this helps:
 - the sender can compress the newest frame using multiple CPU threads
 - the receiver can decode the slices in parallel
 - the pipeline stays focused on freshness instead of trying to preserve every frame
+
+### H.264 Mode
+
+H.264 mode uses an installed OBS H.264 encoder selected in the dock. The plugin offers OBS-provided hardware encoders as well as software encoders such as x264. The x264 option is configured for its `ultrafast` preset, `zerolatency` tune and a one-second keyframe interval. Receiver feedback carries decoded frame rate, decode duration, dropped frames and the last completed frame ID; the sender lowers bitrate when feedback indicates sustained queueing or missing acknowledgements.
+
+The receiver drops stale pending access units. If it has to skip predictive H.264 frames, it waits for the next keyframe before resuming decode, so a dropped reference frame cannot corrupt subsequent output.
 
 ## Why `I420`
 
@@ -175,6 +181,9 @@ The dock shows:
 - encode FPS
 - UDP sent FPS and average send duration
 - UDP send errors
+- H.264 mode: encode FPS, UDP FPS, send duration, bitrate and output errors
+
+The dock can cap frame rate and output width. JPEG mode also exposes JPEG quality and can adapt frame rate and quality from receiver feedback. H.264 mode exposes bitrate; adaptive mode adjusts bitrate when the receiver reports congestion. OBS only permits changing an H.264 encoder's frame-rate divisor while the encoder is stopped, so the selected H.264 frame rate stays fixed during a stream.
 
 ### Receiver
 

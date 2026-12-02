@@ -81,6 +81,7 @@ endif()
 target_sources(${SENDER_TARGET} PRIVATE
   src/plugin-main.cpp
   src/obs_frame_capture.cpp
+  src/h264_udp_output.cpp
   src/turbojpeg_encoder.cpp
   src/udp_packet_sender.cpp
   src/udp_stream_dock.cpp
