@@ -2,7 +2,8 @@
 
 #include "udp_stream_sender.hpp"
 
-extern "C" {
+extern "C"
+{
 #include <obs-data.h>
 }
 
@@ -19,18 +20,19 @@ extern "C" {
 
 #include <algorithm>
 
-namespace {
-constexpr const char *kSettingsKey = "obs_udpjpeg_stream";
-constexpr const char *kIpKey = "ip";
-constexpr const char *kPortKey = "port";
-constexpr const char *kCodecKey = "codec";
-constexpr const char *kH264EncoderKey = "h264_encoder";
-constexpr const char *kTurboKey = "turbo";
-constexpr const char *kOutputWidthKey = "output_width";
-constexpr const char *kTargetFpsKey = "target_fps";
-constexpr const char *kJpegQualityKey = "jpeg_quality";
-constexpr const char *kAdaptiveKey = "adaptive";
-constexpr const char *kH264BitrateKey = "h264_bitrate_kbps";
+namespace
+{
+	constexpr const char *kSettingsKey = "obs_udpjpeg_stream";
+	constexpr const char *kIpKey = "ip";
+	constexpr const char *kPortKey = "port";
+	constexpr const char *kCodecKey = "codec";
+	constexpr const char *kH264EncoderKey = "h264_encoder";
+	constexpr const char *kTurboKey = "turbo";
+	constexpr const char *kOutputWidthKey = "output_width";
+	constexpr const char *kTargetFpsKey = "target_fps";
+	constexpr const char *kJpegQualityKey = "jpeg_quality";
+	constexpr const char *kAdaptiveKey = "adaptive";
+	constexpr const char *kH264BitrateKey = "h264_bitrate_kbps";
 }
 
 UdpStreamDock::UdpStreamDock(QWidget *parent) : QWidget(parent), sender_(new UdpStreamSender())
@@ -100,7 +102,8 @@ UdpStreamDock::UdpStreamDock(QWidget *parent) : QWidget(parent), sender_(new Udp
 	adaptive_checkbox_->setChecked(true);
 	layout->addWidget(adaptive_checkbox_);
 	connect(codec_combo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
-		[this] { UpdateUi(); });
+					[this]
+					{ UpdateUi(); });
 
 	status_label_ = new QLabel("Idle", this);
 	status_label_->setWordWrap(true);
@@ -152,12 +155,13 @@ void UdpStreamDock::Load(obs_data_t *save_data)
 	const int jpegQuality = static_cast<int>(obs_data_get_int(settings, kJpegQualityKey));
 	const int h264Bitrate = static_cast<int>(obs_data_get_int(settings, kH264BitrateKey));
 	const bool adaptive = !obs_data_has_user_value(settings, kAdaptiveKey) ||
-		obs_data_get_bool(settings, kAdaptiveKey);
+												obs_data_get_bool(settings, kAdaptiveKey);
 	if (ip && *ip)
 		ip_edit_->setText(ip);
 	if (port && *port)
 		port_edit_->setText(port);
-	if (codec && *codec) {
+	if (codec && *codec)
+	{
 		const int codecIndex = codec_combo_->findData(codec);
 		if (codecIndex >= 0)
 			codec_combo_->setCurrentIndex(codecIndex);
@@ -178,7 +182,8 @@ void UdpStreamDock::Load(obs_data_t *save_data)
 
 void UdpStreamDock::ToggleStreaming()
 {
-	if (sender_->IsRunning()) {
+	if (sender_->IsRunning())
+	{
 		sender_->Stop();
 		UpdateUi();
 		return;
@@ -186,7 +191,8 @@ void UdpStreamDock::ToggleStreaming()
 
 	bool ok = false;
 	const uint16_t port = port_edit_->text().toUShort(&ok);
-	if (!ok || port == 0) {
+	if (!ok || port == 0)
+	{
 		QMessageBox::warning(this, "UDP Video Stream", "Enter a valid UDP port.");
 		return;
 	}
@@ -201,7 +207,8 @@ void UdpStreamDock::ToggleStreaming()
 	settings.jpegQuality = jpeg_quality_spin_->value();
 	settings.h264BitrateKbps = h264_bitrate_spin_->value();
 	settings.adaptive = adaptive_checkbox_->isChecked();
-	if (!sender_->Start(ip_edit_->text().toStdString(), port, settings, error)) {
+	if (!sender_->Start(ip_edit_->text().toStdString(), port, settings, error))
+	{
 		QMessageBox::critical(this, "UDP Video Stream", QString::fromStdString(error));
 	}
 
@@ -222,7 +229,7 @@ void UdpStreamDock::UpdateUi()
 	port_edit_->setEnabled(!running);
 	codec_combo_->setEnabled(!running);
 	h264_encoder_combo_->setEnabled(!running && h264Mode && h264_encoder_combo_->count() > 0 &&
-					!h264_encoder_combo_->currentData().toString().isEmpty());
+																	!h264_encoder_combo_->currentData().toString().isEmpty());
 	output_width_spin_->setEnabled(!running);
 	target_fps_spin_->setEnabled(!running);
 	jpeg_quality_spin_->setEnabled(!running && !h264Mode);
@@ -235,10 +242,11 @@ void UdpStreamDock::UpdateUi()
 void UdpStreamDock::RefreshH264Encoders(const std::string &preferredEncoder)
 {
 	const std::string current = preferredEncoder.empty()
-		? h264_encoder_combo_->currentData().toString().toStdString()
-		: preferredEncoder;
+																	? h264_encoder_combo_->currentData().toString().toStdString()
+																	: preferredEncoder;
 	h264_encoder_combo_->clear();
-	for (size_t index = 0;; ++index) {
+	for (size_t index = 0;; ++index)
+	{
 		const char *id = nullptr;
 		if (!obs_enum_encoder_types(index, &id))
 			break;
@@ -250,7 +258,8 @@ void UdpStreamDock::RefreshH264Encoders(const std::string &preferredEncoder)
 		const char *name = obs_encoder_get_display_name(id);
 		h264_encoder_combo_->addItem(name ? name : id, id);
 	}
-	if (h264_encoder_combo_->count() == 0) {
+	if (h264_encoder_combo_->count() == 0)
+	{
 		h264_encoder_combo_->addItem("No H.264 encoder available", "");
 		return;
 	}
