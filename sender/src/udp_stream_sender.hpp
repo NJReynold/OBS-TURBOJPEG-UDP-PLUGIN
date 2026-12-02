@@ -19,7 +19,7 @@
 // Responsibilities:
 // - get latest frames from OBS capture
 // - encode with TurboJPEG
-// - send UDP packets (overlapped, non-blocking)
+// - send UDP packets from the latest-frame capture queue
 //
 // Turbo-only section:
 // - split the latest frame into two slices
@@ -53,6 +53,9 @@ private:
 	std::atomic<bool> running_{false};
 	std::atomic<uint32_t> frame_id_{0};
 	std::atomic<uint32_t> encoded_frames_window_{0};
+	uint32_t sent_frames_window_ = 0;
+	uint32_t send_failures_window_ = 0;
+	double send_time_ms_window_ = 0.0;
 
 	mutable std::mutex state_mutex_;
 	std::vector<std::thread> workers_;
@@ -62,6 +65,7 @@ private:
 	bool stop_worker_ = false;
 	bool turbo_mode_ = false;
 	double encode_fps_ = 0.0;
+	std::string send_error_;
 	std::chrono::steady_clock::time_point fps_window_start_{};
 	std::string status_text_ = "Idle";
 	std::string endpoint_;

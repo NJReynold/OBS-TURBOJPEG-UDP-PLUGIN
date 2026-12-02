@@ -68,7 +68,11 @@ bool UdpStreamSender::Start(const std::string &ip, uint16_t port, bool turbo_mod
 		slice_error_.clear();
 		frame_id_.store(0);
 		encoded_frames_window_.store(0);
+		sent_frames_window_ = 0;
+		send_failures_window_ = 0;
+		send_time_ms_window_ = 0.0;
 		encode_fps_ = 0.0;
+		send_error_.clear();
 		fps_window_start_ = std::chrono::steady_clock::now();
 		endpoint_ = ip + ":" + std::to_string(port);
 		status_text_ = "Streaming to " + endpoint_;
@@ -212,11 +216,20 @@ void UdpStreamSender::WorkerMain()
 
 		encoded_frames_window_.fetch_add(1);
 
-		// Overlapped WSASend — returns immediately, doesn't block encoding.
-		packet_sender_.SendFrame(frame_id, frame, slices, error);
+		const auto send_started = std::chrono::steady_clock::now();
+		const bool send_succeeded = packet_sender_.SendFrame(frame_id, frame, slices, error);
+		const double send_elapsed_ms = std::chrono::duration<double, std::milli>(
+			std::chrono::steady_clock::now() - send_started).count();
 
 		{
 			std::lock_guard<std::mutex> lock(state_mutex_);
+			if (send_succeeded) {
+				++sent_frames_window_;
+				send_time_ms_window_ += send_elapsed_ms;
+			} else {
+				++send_failures_window_;
+				send_error_ = error;
+			}
 			UpdateStatusTextLocked();
 		}
 		capture_.RecycleFrame(frame);
@@ -280,13 +293,23 @@ void UdpStreamSender::UpdateStatusTextLocked()
 		return;
 
 	encode_fps_ = (encoded_frames_window_.load() * 1000.0) / (double)elapsed_ms;
+	const double send_fps = (sent_frames_window_ * 1000.0) / (double)elapsed_ms;
+	const double average_send_ms = sent_frames_window_ ? send_time_ms_window_ / sent_frames_window_ : 0.0;
 	encoded_frames_window_.store(0);
 	fps_window_start_ = now;
 
-	char buf[128];
-	snprintf(buf, sizeof(buf), "Capture %.1f fps | Encode %.1f fps",
-		 capture_.GetCaptureFps(), encode_fps_);
+	char buf[160];
+	snprintf(buf, sizeof(buf), "Capture %.1f fps | Encode %.1f fps | UDP %.1f fps, %.1f ms | errors %u",
+		 capture_.GetCaptureFps(), encode_fps_, send_fps, average_send_ms,
+		 static_cast<unsigned int>(send_failures_window_));
 	status_text_ = buf;
+	if (!send_error_.empty()) {
+		status_text_ += " | Last error: " + send_error_;
+		send_error_.clear();
+	}
+	sent_frames_window_ = 0;
+	send_failures_window_ = 0;
+	send_time_ms_window_ = 0.0;
 }
 
 bool UdpStreamSender::EnsureWinsock(std::string &error)

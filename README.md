@@ -172,6 +172,8 @@ The dock shows:
 
 - capture FPS
 - encode FPS
+- UDP sent FPS and average send duration
+- UDP send errors
 
 ### Receiver
 
@@ -189,6 +191,8 @@ This project is tuned for high frame rate LAN preview, not internet streaming.
 Important points:
 
 - Turbo mode uses two slice encoders and two slice decode workers
+- the sender keeps a bounded UDP send queue to limit kernel-buffered delay
+- the receiver prioritizes the newest complete frame and decodes outside the packet receive loop
 - UDP packet payloads are kept conservative to avoid fragmentation problems
 - `I420` is used specifically because it fits TurboJPEG’s efficient planar `4:2:0` path
 

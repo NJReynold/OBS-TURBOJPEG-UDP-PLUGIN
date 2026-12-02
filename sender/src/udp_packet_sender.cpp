@@ -32,7 +32,7 @@ bool UdpPacketSender::Open(const std::string &ip, uint16_t port, std::string &er
 		return false;
 	}
 
-	int send_buffer = 2 * 1024 * 1024;
+	int send_buffer = 256 * 1024;
 	setsockopt(socket_, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char *>(&send_buffer),
 		   sizeof(send_buffer));
 
@@ -75,8 +75,10 @@ bool UdpPacketSender::SendFrame(uint32_t frame_id, const StreamFrame &frame,
 			(slices[i].jpeg_size + UDPJPEG_MAX_PAYLOAD - 1) / UDPJPEG_MAX_PAYLOAD);
 	}
 
-	if (send(socket_, reinterpret_cast<const char *>(&meta), sizeof(meta), 0) == SOCKET_ERROR)
+	if (send(socket_, reinterpret_cast<const char *>(&meta), sizeof(meta), 0) == SOCKET_ERROR) {
+		error = "UDP metadata send failed: " + std::to_string(WSAGetLastError());
 		return false;
+	}
 
 	for (uint16_t si = 0; si < meta.slice_count; ++si) {
 		const uint8_t *jpeg_data = slices[si].jpeg_data;
@@ -104,9 +106,11 @@ bool UdpPacketSender::SendFrame(uint32_t frame_id, const StreamFrame &frame,
 			       payload_size);
 
 			if (send(socket_, reinterpret_cast<const char *>(packet_buffer_.data()),
-				 static_cast<int>(sizeof(header) + payload_size),
-				 0) == SOCKET_ERROR)
+				  static_cast<int>(sizeof(header) + payload_size),
+				  0) == SOCKET_ERROR) {
+				error = "UDP data send failed: " + std::to_string(WSAGetLastError());
 				return false;
+			}
 		}
 	}
 
