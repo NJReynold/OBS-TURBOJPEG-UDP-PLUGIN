@@ -93,6 +93,9 @@ target_include_directories(${SENDER_TARGET} PRIVATE
   "${TURBOJPEG_INCLUDE_DIR}"
 )
 
+# Keep Windows' function-like min/max macros from colliding with standard-library calls.
+target_compile_definitions(${SENDER_TARGET} PRIVATE NOMINMAX)
+
 target_link_libraries(${SENDER_TARGET} PRIVATE
   "${TURBOJPEG_STATIC_LIB}"
   ws2_32

@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 namespace
@@ -73,6 +74,10 @@ struct H264UdpOutputData
 	std::mutex mutex;
 };
 
+// OBS type_data belongs to the registered output type, not an output instance.
+std::mutex g_output_data_mutex;
+std::unordered_map<obs_output_t *, H264UdpOutputData *> g_output_data;
+
 const char *GetName(void *)
 {
 	return "OBS UDP H.264";
@@ -90,12 +95,20 @@ void *Create(obs_data_t *settings, obs_output_t *output)
 	data->bitrateKbps.store(static_cast<int>(std::clamp<long long>(
 		obs_data_get_int(settings, "bitrate_kbps"), 500, 50000)));
 	data->maximumBitrateKbps = data->bitrateKbps.load();
+	{
+		std::lock_guard<std::mutex> lock(g_output_data_mutex);
+		g_output_data.emplace(output, data.get());
+	}
 	return data.release();
 }
 
 void Destroy(void *opaque)
 {
 	auto *data = static_cast<H264UdpOutputData *>(opaque);
+	{
+		std::lock_guard<std::mutex> lock(g_output_data_mutex);
+		g_output_data.erase(data->output);
+	}
 	{
 		std::lock_guard<std::mutex> lock(data->mutex);
 		data->stopSender = true;
@@ -123,6 +136,8 @@ void StopSendWorker(H264UdpOutputData *data)
 	if (data->senderThread.joinable())
 		data->senderThread.join();
 }
+
+void ProcessFeedback(H264UdpOutputData *data, obs_encoder_t *encoder);
 
 bool Start(void *opaque)
 {
@@ -234,10 +249,11 @@ void ProcessFeedback(H264UdpOutputData *data, obs_encoder_t *encoder)
 		const uint32_t divisor = std::max(1U, obs_encoder_get_frame_rate_divisor(encoder));
 		const uint32_t sourceFps = static_cast<uint32_t>(obs_get_active_fps());
 		const uint32_t outputFps = std::max(1U, sourceFps / divisor);
+		const uint32_t decodedFps = feedback.decoded_fps;
 		data->receiverDecodedFps.store(feedback.decoded_fps);
 		data->receiverDecodeTimeMs.store(feedback.decode_time_ms);
 		data->receiverDroppedFrames.store(feedback.dropped_frames);
-		const bool slowDecode = feedback.decoded_fps > 0 && feedback.decoded_fps * 10 < outputFps * 8;
+		const bool slowDecode = decodedFps > 0 && decodedFps * 10U < outputFps * 8U;
 		const bool slowFrame = feedback.decode_time_ms > 0 && feedback.decode_time_ms * outputFps > 800;
 		const bool receiverDroppedFrames = feedback.dropped_frames != data->lastReceiverDroppedFrames;
 		data->lastReceiverDroppedFrames = feedback.dropped_frames;
@@ -246,7 +262,7 @@ void ProcessFeedback(H264UdpOutputData *data, obs_encoder_t *encoder)
 			++data->badSamples;
 			data->goodSamples = 0;
 		} else if (excessMs < 50.0 &&
-			   (feedback.decoded_fps == 0 || feedback.decoded_fps * 10 >= outputFps * 9)) {
+			   (decodedFps == 0 || decodedFps * 10U >= outputFps * 9U)) {
 			++data->goodSamples;
 			data->badSamples = 0;
 		} else {
@@ -480,9 +496,11 @@ std::string H264UdpOutput::GetStatusText() const
 {
 	if (!output_)
 		return "Idle";
-	auto *data = static_cast<H264UdpOutputData *>(obs_output_get_type_data(output_));
-	if (!data)
+	std::lock_guard<std::mutex> registryLock(g_output_data_mutex);
+	const auto outputData = g_output_data.find(output_);
+	if (outputData == g_output_data.end())
 		return "H.264 output initializing";
+	auto *data = outputData->second;
 	std::lock_guard<std::mutex> lock(data->mutex);
 	const auto now = std::chrono::steady_clock::now();
 	const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
