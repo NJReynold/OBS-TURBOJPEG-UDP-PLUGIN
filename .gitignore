@@ -1,0 +1,5 @@
+# CMake and Visual Studio build outputs
+/build/
+
+# Downloaded OBS source and dependency bundles
+/sender/.deps/

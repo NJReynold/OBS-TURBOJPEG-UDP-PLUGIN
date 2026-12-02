@@ -116,3 +116,10 @@ set_target_properties(${SENDER_TARGET} PROPERTIES
 )
 
 target_install_resources(${SENDER_TARGET})
+
+# OBS 33+ loads Windows plugin modules directly from each plugin root.
+install(
+  TARGETS ${SENDER_TARGET}
+  RUNTIME DESTINATION "${SENDER_TARGET}"
+  LIBRARY DESTINATION "${SENDER_TARGET}"
+)

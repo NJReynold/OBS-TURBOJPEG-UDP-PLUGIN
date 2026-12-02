@@ -125,6 +125,7 @@ obs-turbojpeg-plugin/
 
 - Visual Studio 2026 with C++ desktop tools
 - CMake `3.28+`
+- OBS Studio `33.0.3` (the sender builds against the pinned OBS source and dependencies in `sender/buildspec.json`; it does not use the installed app to compile)
 
 ### TurboJPEG
 
@@ -136,8 +137,8 @@ The project expects a static TurboJPEG library in:
 
 From the repo root:
 
-```bat
-build.bat
+```powershell
+.\build.bat
 ```
 
 That script:
@@ -161,7 +162,7 @@ Generated solutions are written to:
 
 ### Sender
 
-1. Install the plugin DLL into OBS.
+1. Run `cmake --install build/sender --config Release` to install the plugin into `%ProgramData%\obs-studio\plugins\obs-udpjpeg-stream\` using OBS 33's preferred Windows plugin layout.
 2. Open OBS.
 3. Open the dock named `OBS TURBOJPEG`.
 4. Enter the receiver IPv4 address and UDP port.
